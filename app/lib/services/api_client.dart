@@ -277,10 +277,69 @@ class ApiClient {
   /// не удалось разрешить DNS, обрыв соединения, таймаут) в понятный
   /// пользователю текст через [ApiException], вместо того чтобы экраны
   /// печатали в SnackBar сырое "SocketException: Failed host lookup...".
-  Future<http.Response> _get(Uri url) => _send(() => _client.get(url, headers: _headers));
+  Future<http.Response> _get(Uri url) => _viaMirror(url, (u) => _client.get(u, headers: _headers));
 
   Future<http.Response> _post(Uri url, {Object? body}) =>
-      _send(() => _client.post(url, headers: _headers, body: body));
+      _viaMirror(url, (u) => _client.post(u, headers: _headers, body: body));
+
+  // ------------------------------------------------------------- зеркало
+  //
+  // IP сервера бота бывает заблокирован в отдельных сетях (журнал 28.11: из части российских сетей TCP к
+  // api.vpnonline.su открывается, а данные не идут — «нет связи с сервером», ключи не грузятся). Бот умеет
+  // отдавать тот же API через Cloudflare на другом домене (зеркало) и сообщает его адрес в заголовке
+  // X-Vpnonline-Mirror каждого ответа. Приложение запоминает зеркало и, если основной адрес не отвечает,
+  // повторяет запрос через него; следующие 10 минут сразу идёт на зеркало, чтобы не ждать таймаут каждый раз.
+  static const _mirrorPrefKey = 'api.mirror_base';
+  static const _buildMirror = String.fromEnvironment('API_MIRROR');
+  static String? _mirror;
+  static bool _mirrorLoaded = false;
+  static DateTime? _mainFailedAt;
+
+  Future<void> _loadMirror() async {
+    if (_mirrorLoaded) return;
+    _mirrorLoaded = true;
+    try {
+      _mirror = await LocalPrefs.instance.getString(_mirrorPrefKey);
+    } catch (_) {}
+    if ((_mirror == null || _mirror!.isEmpty) && _buildMirror.startsWith('https://')) _mirror = _buildMirror;
+  }
+
+  void _learnMirror(http.Response r) {
+    final m = r.headers['x-vpnonline-mirror'];
+    if (m == null || !m.startsWith('https://') || m == _mirror) return;
+    _mirror = m;
+    unawaited(LocalPrefs.instance.setString(_mirrorPrefKey, m).catchError((_) {}));
+  }
+
+  Uri? _onMirror(Uri url) {
+    final m = _mirror;
+    if (m == null || m.isEmpty) return null;
+    final mu = Uri.tryParse(m);
+    if (mu == null || mu.host.isEmpty || mu.host == url.host) return null;
+    return url.replace(scheme: 'https', host: mu.host, port: mu.hasPort ? mu.port : 443);
+  }
+
+  Future<http.Response> _viaMirror(Uri url, Future<http.Response> Function(Uri) request) async {
+    await _loadMirror();
+    final alt = _onMirror(url);
+    final failedAt = _mainFailedAt;
+    final preferMirror = alt != null && failedAt != null && DateTime.now().difference(failedAt) < const Duration(minutes: 10);
+    final first = preferMirror ? alt : url;
+    final second = preferMirror ? url : alt;
+    try {
+      final r = await _send(() => request(first));
+      _learnMirror(r);
+      if (first == url) _mainFailedAt = null;
+      return r;
+    } on ApiException catch (e) {
+      if (e.statusCode != 0 || second == null) rethrow;   // ответ сервера (4xx/5xx) — не сеть, зеркало не поможет
+      if (first == url) _mainFailedAt = DateTime.now();
+      final r = await _send(() => request(second));
+      _learnMirror(r);
+      if (second == url) _mainFailedAt = null;
+      return r;
+    }
+  }
 
   Future<http.Response> _send(Future<http.Response> Function() request) async {
     try {
