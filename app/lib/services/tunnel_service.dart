@@ -7122,6 +7122,10 @@ class TunnelService {
       // стояло выше, и при «Частном DNS» / DoH в браузере (наш DNS не
       // спрашивают) реклама с .ru-доменов (adfox, adriver, an.yandex.ru —
       // видеореклама в плеерах фильмов) уходила напрямую, мимо блокировки.
+      // Сайт и API самого сервиса — всегда через туннель: «.su напрямую» уводило их мимо VPN, а в части
+      // российских сетей IP сервера бота заблокирован (журнал 28.11: «сервер не отвечает», подписка — тайм-аут).
+      if (ruDirect && !proxyOnly)
+        {'domain_suffix': _ownSiteDomains, 'action': 'route', 'outbound': 'proxy'},
       if (ruDirect && !proxyOnly)
         {'domain_suffix': _ruDirectDomains, 'action': 'route', 'outbound': 'direct'},
       // Запасной вариант для ядра без фрагментации на outbound'е: правило
@@ -7596,6 +7600,9 @@ class TunnelService {
   /// Ядро однажды отвергло конфиг со списком рекламы — в этом запуске
   /// приложения больше его не предлагаем.
   bool _adBlockRuleSetRejected = false;
+
+  /// Домены самого сервиса: при «Российские сайты напрямую» всё равно идут через туннель.
+  static const _ownSiteDomains = ['vpnonline.su'];
 
   /// Домены, которые при «Российские сайты напрямую» идут мимо туннеля.
   static const _ruDirectDomains = [

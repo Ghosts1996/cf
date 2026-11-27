@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'local_prefs.dart';
 
@@ -277,10 +278,23 @@ class ApiClient {
   /// не удалось разрешить DNS, обрыв соединения, таймаут) в понятный
   /// пользователю текст через [ApiException], вместо того чтобы экраны
   /// печатали в SnackBar сырое "SocketException: Failed host lookup...".
-  Future<http.Response> _get(Uri url) => _viaMirror(url, (u) => _client.get(u, headers: _headers));
+  Future<http.Response> _get(Uri url) =>
+      _viaMirror(url, (c, u) => c.get(u, headers: _headers));
 
   Future<http.Response> _post(Uri url, {Object? body}) =>
-      _viaMirror(url, (u) => _client.post(u, headers: _headers, body: body));
+      _viaMirror(url, (c, u) => c.post(u, headers: _headers, body: body));
+
+  // Через сам туннель: локальный вход ядра 127.0.0.1:2080 поднят, пока VPN подключён. Нужен, когда адрес бота
+  // в сети заблокирован, а приложение по умолчанию ходит к нему мимо туннеля (excludeAppFromTunnel).
+  static final http.Client _tunnelClient = IOClient(_tunnelHttpClient());
+
+  static HttpClient _tunnelHttpClient() {
+    final c = HttpClient();
+    c.findProxy = (_) => 'PROXY 127.0.0.1:2080;';
+    c.connectionTimeout = const Duration(seconds: 5);
+    return c;
+  }
+  static DateTime? _tunnelOkAt;
 
   // ------------------------------------------------------------- зеркало
   //
@@ -319,26 +333,38 @@ class ApiClient {
     return url.replace(scheme: 'https', host: mu.host, port: mu.hasPort ? mu.port : 443);
   }
 
-  Future<http.Response> _viaMirror(Uri url, Future<http.Response> Function(Uri) request) async {
+  /// Порядок попыток: основной адрес → зеркало → основной адрес через туннель. Путь, который сработал после сбоя
+  /// основного, следующие 10 минут пробуется первым (чтобы не ждать таймаут на каждом запросе).
+  Future<http.Response> _viaMirror(Uri url, Future<http.Response> Function(http.Client, Uri) request) async {
     await _loadMirror();
     final alt = _onMirror(url);
-    final failedAt = _mainFailedAt;
-    final preferMirror = alt != null && failedAt != null && DateTime.now().difference(failedAt) < const Duration(minutes: 10);
-    final first = preferMirror ? alt : url;
-    final second = preferMirror ? url : alt;
-    try {
-      final r = await _send(() => request(first));
-      _learnMirror(r);
-      if (first == url) _mainFailedAt = null;
-      return r;
-    } on ApiException catch (e) {
-      if (e.statusCode != 0 || second == null) rethrow;   // ответ сервера (4xx/5xx) — не сеть, зеркало не поможет
-      if (first == url) _mainFailedAt = DateTime.now();
-      final r = await _send(() => request(second));
-      _learnMirror(r);
-      if (second == url) _mainFailedAt = null;
-      return r;
+    final now = DateTime.now();
+    bool recent(DateTime? t) => t != null && now.difference(t) < const Duration(minutes: 10);
+    final routes = <(http.Client, Uri, String)>[
+      (_client, url, 'main'),
+      if (alt != null) (_client, alt, 'mirror'),
+      (_tunnelClient, url, 'tunnel'),
+    ];
+    if (recent(_mainFailedAt)) {
+      final pref = recent(_tunnelOkAt) ? 'tunnel' : 'mirror';
+      routes.sort((a, b) => (a.$3 == pref ? 0 : 1) - (b.$3 == pref ? 0 : 1));
     }
+    ApiException? last;
+    for (final (client, u, kind) in routes) {
+      try {
+        final r = await _send(() => request(client, u));
+        _learnMirror(r);
+        if (kind == 'main') _mainFailedAt = null;
+        if (kind == 'tunnel') _tunnelOkAt = DateTime.now();
+        return r;
+      } on ApiException catch (e) {
+        if (e.statusCode != 0) rethrow;   // ответ сервера (4xx/5xx) — не сеть: другой путь не поможет
+        if (kind == 'main') _mainFailedAt = DateTime.now();
+        if (kind == 'tunnel') _tunnelOkAt = null;
+        last = e;
+      }
+    }
+    throw last ?? ApiException(0, 'Нет соединения с сервером — проверь интернет');
   }
 
   Future<http.Response> _send(Future<http.Response> Function() request) async {
