@@ -9,6 +9,7 @@ import 'package:flutter_singbox_client/flutter_singbox_client.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:app_settings/app_settings.dart';
+import 'package:installed_apps/installed_apps.dart';
 import 'ad_block_rules.dart';
 import 'app_log_service.dart';
 import 'location_names.dart';
@@ -3973,6 +3974,16 @@ class TunnelService {
         await LocalPrefs.instance.getBool(PrefKeys.bypassLan, fallback: false);
     final ruDirect =
         await LocalPrefs.instance.getBool(PrefKeys.ruDirect, fallback: true);
+    // Российские приложения (банки, маркетплейсы, Госуслуги, операторы, VK, Яндекс) — мимо VPN целиком.
+    // Российские сервисы по методичке Минцифры (апрель 2026) проверяют, включён ли VPN на телефоне, и
+    // сверяют IP со списками: приложение, пущенное через зарубежный сервер, видит VPN и «светит» адрес
+    // сервера — такие серверы блокируют быстрее. Исключённое приложение ходит в сеть напрямую и VPN не видит.
+    // Только при «Российские сайты напрямую» и в режиме исключений (Android).
+    if (ruDirect && splitTunnelMode != 'include' && Platform.isAndroid && !proxyOnly) {
+      for (final p in await _installedRuApps()) {
+        if (!selectedPackages.contains(p)) selectedPackages.add(p);
+      }
+    }
     final muxEnabled = await LocalPrefs.instance
         .getBool(PrefKeys.muxEnabled, fallback: false);
     final muxProtocol =
@@ -7510,6 +7521,66 @@ class TunnelService {
       adBlockRuleSetPath: adBlockRuleSetPath,
       monitoringOptionsSupported: monitoringOptionsSupported,
     );
+  }
+
+  /// Российские приложения: по точным именам пакетов и по префиксам разработчиков.
+  static const _ruAppPackages = <String>{
+    'ru.sberbankmobile', 'ru.sberbank.sberbankid', 'ru.vtb24.mobilebanking.android', 'com.idamob.tinkoff.android',
+    'ru.tinkoff.investing', 'ru.alfabank.mobile.android', 'ru.raiffeisennews', 'ru.rosbank.android',
+    'ru.gazprombank.android.mobilebank.app', 'ru.psbank.mobilebank', 'ru.sovcomcard.halva.v1', 'ru.otkritkidigital.app',
+    'ru.mkb.mobile', 'com.yandex.bank', 'ru.nspk.mirpay', 'ru.nspk.sbpay', 'ru.mts.money',
+    'ru.rostel', 'ru.gosuslugi.pos', 'ru.mos.app', 'ru.fns.lkfl', 'ru.nalog.www',
+    'ru.ozon.app.android', 'com.wildberries.ru', 'ru.beru.android', 'com.avito.android', 'ru.lamoda.app',
+    'ru.megamarket.marketplace', 'ru.yandex.taxi', 'ru.yandex.yandexmaps', 'ru.yandex.yandexnavi',
+    'ru.yandex.music', 'ru.kinopoisk', 'ru.yandex.disk',
+    'com.vkontakte.android', 'com.vk.vkvideo', 'ru.ok.android', 'ru.mail.mailapp', 'ru.mail.cloud', 'ru.vk.store',
+    'ru.oneme.app', 'ru.dublgis.dublgis', 'ru.mts.mymts', 'ru.megafon.mlk', 'ru.beeline.services', 'ru.tele2.mytele2',
+    'ru.ivi.client', 'ru.more.play', 'ru.okko.tv', 'ru.rt.video.app.mobile', 'ru.start.androidmobile',
+    'ru.hh.android', 'ru.rzd.pass', 'ru.aeroflot.aeroflotandroid', 'ru.pochta', 'ru.russianpost.android',
+    'ru.dodopizza.app', 'ru.samokat.app', 'ru.foodfox.client', 'ru.vkusvill',
+  };
+  static const _ruAppPrefixes = <String>[
+    'ru.sberbank', 'ru.vtb', 'com.idamob.tinkoff', 'ru.tinkoff', 'ru.alfabank', 'ru.gazprombank', 'ru.rosbank',
+    'ru.yandex.', 'com.yandex.', 'com.vkontakte', 'com.vk.', 'ru.mail.', 'ru.ok.', 'ru.mts.', 'ru.megafon',
+    'ru.beeline', 'ru.tele2', 'ru.gosuslugi', 'ru.nalog', 'ru.fns.', 'ru.mos.', 'ru.nspk',
+  ];
+  /// Браузеры и «поисковые» приложения со встроенным браузером: через них открывают и зарубежные сайты,
+  /// поэтому они остаются в VPN, даже если подходят под префикс разработчика.
+  static const _ruAppNever = <String>{
+    'com.yandex.browser', 'com.yandex.browser.lite', 'com.yandex.browser.beta', 'com.yandex.browser.alpha',
+    'ru.yandex.searchplugin', 'ru.yandex.searchplugin.beta', 'ru.mail.browser', 'com.vk.browser',
+  };
+  static List<String>? _ruAppsCache;
+  static DateTime _ruAppsCacheAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Установленные на телефоне российские приложения (кэш на 10 минут: список приложений меняется редко,
+  /// а подключение не должно ждать опроса системы каждый раз). Ошибка — пустой список, подключение не страдает.
+  static Future<List<String>> _installedRuApps() async {
+    final now = DateTime.now();
+    final cached = _ruAppsCache;
+    if (cached != null && now.difference(_ruAppsCacheAt) < const Duration(minutes: 10)) return cached;
+    var found = <String>[];
+    try {
+      final apps = await InstalledApps.getInstalledApps(
+        excludeSystemApps: false,
+        excludeNonLaunchableApps: false,
+        withIcon: false,
+      ).timeout(const Duration(seconds: 6));
+      for (final a in apps) {
+        final pkg = a.packageName;
+        if (_ruAppNever.contains(pkg) || pkg.contains('browser')) continue;
+        if (_ruAppPackages.contains(pkg) || _ruAppPrefixes.any(pkg.startsWith)) found.add(pkg);
+      }
+      if (found.isNotEmpty) {
+        unawaited(AppLogService.instance.log(
+            'Российские приложения мимо VPN (${found.length}): ${found.take(8).join(', ')}${found.length > 8 ? '…' : ''}'));
+      }
+    } catch (e) {
+      found = <String>[];
+    }
+    _ruAppsCache = found;
+    _ruAppsCacheAt = now;
+    return found;
   }
 
   /// Объединяет пользовательские исключения split-tunnel с служебными

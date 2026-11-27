@@ -366,7 +366,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         icon: Icons.alt_route_rounded,
                         title: tr('Российские сайты напрямую'),
                         subtitle: _ruDirect
-                            ? tr('Банки, Госуслуги, .ru и .рф — мимо VPN: быстрее и без блокировок по IP')
+                            ? tr('Банки, Госуслуги, маркетплейсы, .ru и .рф — мимо VPN (на Android и их приложения целиком): не видят VPN, сервер не попадает в списки')
                             : tr('Весь трафик идёт через VPN'),
                         trailing: NeonToggle(value: _ruDirect, onChanged: _setRuDirect),
                       ),
