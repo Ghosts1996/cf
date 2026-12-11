@@ -163,6 +163,32 @@ jobs:
           & (Join-Path $dest 'sing-box.exe') version
           Get-ChildItem $dest
 
+      # zapret (github.com/bol-van/zapret, MIT): winws.exe + драйвер WinDivert —
+      # глубокий обход DPI (services/zapret.dart). Версия и контрольная сумма
+      # прибиты. Шаг не роняет сборку: без zapret приложение обходит DPI только
+      # фрагментацией.
+      - name: Bundle zapret (winws + WinDivert)
+        shell: pwsh
+        continue-on-error: true
+        env:
+          ZAPRET_VERSION: v72.13
+          ZAPRET_SHA256: c493e33a0dc4eba23a8686efdaba55f59755ad6ade3564aebd9d13f4c65e2e0c
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $PWD 'windows\zapret'
+          $tmp = Join-Path $env:RUNNER_TEMP 'zapret'
+          New-Item -ItemType Directory -Force -Path $dest, $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/bol-van/zapret/releases/download/$env:ZAPRET_VERSION/zapret-$env:ZAPRET_VERSION.zip" -OutFile "$tmp\zapret.zip"
+          $hash = (Get-FileHash "$tmp\zapret.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:ZAPRET_SHA256) { throw "zapret: контрольная сумма не сошлась ($hash)" }
+          Expand-Archive -LiteralPath "$tmp\zapret.zip" -DestinationPath "$tmp\x" -Force
+          $bin = Join-Path $tmp "x\zapret-$env:ZAPRET_VERSION\binaries\windows-x86_64"
+          foreach ($f in 'winws.exe', 'WinDivert.dll', 'WinDivert64.sys', 'cygwin1.dll') {
+            Copy-Item (Join-Path $bin $f) (Join-Path $dest $f) -Force
+          }
+          Copy-Item (Join-Path $tmp "x\zapret-$env:ZAPRET_VERSION\docs\LICENSE.txt") (Join-Path $dest 'LICENSE-zapret.txt') -Force
+          Get-ChildItem $dest
+
       - name: Build Windows release (verbose diagnostic)
         shell: pwsh
         env:

@@ -39,6 +39,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _smartWifi = false;
   bool _killSwitch = false;
   bool _dpiBypass = true;
+  // Автоматический обход DPI и режим zapret — см. services/zapret.dart.
+  bool _dpiAuto = true;
+  String _zapretMode = 'auto';
   bool _proxyOnly = false;
   // «Быстрый пинг» (experimental.unified_delay). Включён по умолчанию, как в
   // Hiddify — подробно в PrefKeys.fastPing.
@@ -84,6 +87,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _prefs.getBool(PrefKeys.ipv6Enabled, fallback: false),
       _prefs.getBool(PrefKeys.fastPing, fallback: true),
     ]);
+    final dpiAuto = await _prefs.getBool(PrefKeys.dpiAuto, fallback: true);
+    final zapretMode = await _prefs.getString(PrefKeys.zapretMode) ?? 'auto';
     final savedDnsProvider = await _prefs.getString(PrefKeys.dnsServerProvider);
     final savedCustomDns = await _prefs.getString(PrefKeys.customDnsServer);
     if (!mounted) return;
@@ -92,6 +97,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _smartWifi = results[1];
       _killSwitch = results[2];
       _dpiBypass = results[3];
+      _dpiAuto = dpiAuto;
+      _zapretMode = const {'auto', 'always', 'off'}.contains(zapretMode) ? zapretMode : 'auto';
       _proxyOnly = results[4];
       _ipv6Enabled = results[5];
       _fastPing = results[6];
@@ -127,6 +134,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _setDpiBypass(bool v) async {
     setState(() => _dpiBypass = v);
     await _prefs.setBool(PrefKeys.dpiBypass, v);
+    if (mounted && TunnelService.instance.isConnected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        appSnack(tr('Изменение применится при следующем подключении — переподключись, чтобы включить сейчас')),
+      );
+    }
+  }
+
+  Future<void> _setDpiAuto(bool v) async {
+    setState(() => _dpiAuto = v);
+    await _prefs.setBool(PrefKeys.dpiAuto, v);
+    if (!v) {
+      // Выключили — забываем и сработавшую ступень, чтобы следующее
+      // подключение шло без обхода.
+      await _prefs.setInt(PrefKeys.dpiAutoStage, 0);
+    }
+    _snackReconnect();
+  }
+
+  static const _zapretModes = ['auto', 'always', 'off'];
+  static const _zapretModeLabels = {'auto': 'Авто', 'always': 'Всегда', 'off': 'Выкл'};
+
+  Future<void> _cycleZapretMode() async {
+    final next = _zapretModes[(_zapretModes.indexOf(_zapretMode) + 1) % _zapretModes.length];
+    setState(() => _zapretMode = next);
+    await _prefs.setString(PrefKeys.zapretMode, next);
+    _snackReconnect();
+  }
+
+  void _snackReconnect() {
     if (mounted && TunnelService.instance.isConnected) {
       ScaffoldMessenger.of(context).showSnackBar(
         appSnack(tr('Изменение применится при следующем подключении — переподключись, чтобы включить сейчас')),
@@ -342,6 +378,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   hint: tr('Дробит первый TLS-пакет на части — помогает, если провайдер режет '
                       'Reality-соединения по сигнатуре. Применится при следующем подключении'),
                   trailing: NeonToggle(value: _dpiBypass, onChanged: _setDpiBypass),
+                ),
+                _SettingsRow(
+                  label: tr('Автоматический обход блокировок'),
+                  hint: tr('Если VPN подключился, а интернета нет, приложение само '
+                      'переподключится с обходом DPI: сначала фрагментация, потом zapret. '
+                      'Сработавший способ запоминается на 12 часов'),
+                  trailing: NeonToggle(value: _dpiAuto, onChanged: _setDpiAuto),
+                ),
+                _SettingsRow(
+                  label: tr('zapret'),
+                  hint: tr('Глубокий обход DPI (zapret): на Windows — поддельные пакеты и '
+                      'перестановка сегментов, на Android — нарезка и перестановка TLS без root. '
+                      '«Авто» — включается сам, когда без него не работает. Против «белых '
+                      'списков» не помогает'),
+                  trailing: TextButton(
+                    onPressed: _cycleZapretMode,
+                    child: Text(tr(_zapretModeLabels[_zapretMode] ?? 'Авто')),
+                  ),
                 ),
                 _SettingsRow(
                   label: tr('Быстрый пинг'),

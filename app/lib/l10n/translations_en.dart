@@ -26,6 +26,14 @@ const Map<String, String> translationsEn = {
   'Автоматически переподключает туннель при обрыве связи. Тот же переключатель, что и в разделе «Безопасность»':
       'Automatically reconnects the tunnel if the connection drops. Same toggle as in the "Security" section',
   'Обход DPI (фрагментация TLS)': 'DPI bypass (TLS fragmentation)',
+  'Автоматический обход блокировок': 'Automatic block bypass',
+  'Если VPN подключился, а интернета нет, приложение само переподключится с обходом DPI: сначала фрагментация, потом zapret. Сработавший способ запоминается на 12 часов':
+      'If the VPN connects but there is no internet, the app reconnects with DPI bypass by itself: fragmentation first, then zapret. The working method is remembered for 12 hours',
+  'Глубокий обход DPI (zapret): на Windows — поддельные пакеты и перестановка сегментов, на Android — нарезка и перестановка TLS без root. «Авто» — включается сам, когда без него не работает. Против «белых списков» не помогает':
+      'Deep DPI bypass (zapret): fake packets and segment reordering on Windows, TLS splitting and reordering on Android without root. "Auto" turns on by itself when nothing else works. Does not help against whitelists',
+  'Авто': 'Auto',
+  'Всегда': 'Always',
+  'Выкл': 'Off',
   'Дробит первый TLS-пакет на части — помогает, если провайдер режет Reality-соединения по сигнатуре. Применится при следующем подключении':
       'Splits the first TLS packet into fragments — helps if your provider blocks Reality connections by signature. Applies on the next connection',
   'Режим прокси (без VPN-разрешения)': 'Proxy mode (no VPN permission)',

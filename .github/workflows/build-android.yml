@@ -108,6 +108,32 @@ jobs:
           cp "$tmp/arm64/LICENSE" android/app/src/main/assets/xray/LICENSE
           ls -la android/app/src/main/jniLibs/arm64-v8a/
 
+      # zapret (github.com/bol-van/zapret, MIT): tpws — локальный SOCKS с
+      # нарезкой и перестановкой TLS, работает без root (services/zapret.dart).
+      # В APK — как libtpws.so: запускать файлы Android разрешает только из
+      # каталога нативных библиотек. Версия и контрольная сумма прибиты.
+      - name: Bundle zapret (tpws)
+        env:
+          ZAPRET_VERSION: v72.13
+          ZAPRET_SHA256: c493e33a0dc4eba23a8686efdaba55f59755ad6ade3564aebd9d13f4c65e2e0c
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/zapret"
+          mkdir -p "$tmp"
+          curl -fsSL --retry 3 -o "$tmp/zapret.zip" \
+            "https://github.com/bol-van/zapret/releases/download/$ZAPRET_VERSION/zapret-$ZAPRET_VERSION.zip"
+          echo "$ZAPRET_SHA256  $tmp/zapret.zip" | sha256sum -c -
+          unzip -o -q "$tmp/zapret.zip" -d "$tmp/x"
+          src="$tmp/x/zapret-$ZAPRET_VERSION/binaries"
+          for pair in arm64-v8a:android-arm64 armeabi-v7a:android-arm x86_64:android-x86_64; do
+            abi="${pair%%:*}"; dir="${pair#*:}"
+            mkdir -p "android/app/src/main/jniLibs/$abi"
+            install -m 755 "$src/$dir/tpws" "android/app/src/main/jniLibs/$abi/libtpws.so"
+          done
+          mkdir -p android/app/src/main/assets/zapret
+          cp "$tmp/x/zapret-$ZAPRET_VERSION/docs/LICENSE.txt" android/app/src/main/assets/zapret/LICENSE
+          ls -la android/app/src/main/jniLibs/*/libtpws.so
+
       # flutter build apk сам ретраит Gradle один раз при сетевой ошибке, но
       # при двух 429 подряд этого мало. 429 — временный отказ, а не ошибка
       # проекта, поэтому обёртка даёт до 3 попыток с паузой 30 секунд.

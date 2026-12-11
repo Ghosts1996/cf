@@ -16,6 +16,7 @@ import 'location_names.dart';
 import 'local_prefs.dart';
 import 'singbox_runtime.dart';
 import 'xray_runtime.dart';
+import 'zapret.dart';
 
 class TunnelService {
   TunnelService._()
@@ -540,6 +541,14 @@ class TunnelService {
   // просто "идёт восстановление".
   final ValueNotifier<bool> hardKillSwitchActive = ValueNotifier(false);
   final ValueNotifier<String?> connectedServerName = ValueNotifier(null);
+
+  /// Ступень автоматического обхода DPI текущей сессии (см. DpiStage) — для
+  /// экрана настроек и журнала.
+  final ValueNotifier<int> dpiStage = ValueNotifier(DpiStage.off);
+  int _dpiStage = DpiStage.off;
+  bool _dpiStageSaved = true;
+  bool _dpiEscalating = false;
+  final DpiAutoPolicy _dpiPolicy = DpiAutoPolicy();
   final ValueNotifier<String?> localProxyAddress = ValueNotifier(null);
 
   bool get isConnected => status.value?.state == TunnelConnState.connected;
@@ -2140,6 +2149,11 @@ class TunnelService {
       // Сессия за время замера сменилась или кончилась: числа относятся к
       // прежнему списку локаций, к новой их прикладывать нельзя.
       if (!stillOurs()) return;
+      // Автоматический обход DPI: туннель поднят, а не отвечает никто — после
+      // двух таких замеров подряд переподключаемся на следующей ступени. С
+      // «быстрым пингом» пустой замер бывает и на живом туннеле (см. ниже) —
+      // такие не считаем, пока сессия не перейдёт на обычный замер.
+      if (raw.isNotEmpty || !_sessionFastPing) _onDpiLatencyRun(raw.isNotEmpty);
 
       // Промахи считаем, только если ответил хоть кто-то: иначе это сеть
       // телефона, а не серверы.
@@ -3943,8 +3957,13 @@ class TunnelService {
         .getBool(PrefKeys.dnsProtection, fallback: true);
     final blockAds =
         await LocalPrefs.instance.getBool(PrefKeys.blockAds, fallback: true);
-    final dpiBypass =
+    final dpiBypassPref =
         await LocalPrefs.instance.getBool(PrefKeys.dpiBypass, fallback: false);
+    // Автоматический обход: ступень, на которую приложение поднялось само
+    // (или которая сработала в последние 12 часов), включает фрагментацию и
+    // zapret без участия человека.
+    final dpiStageNow = await _resolveDpiStage();
+    final dpiBypass = dpiBypassPref || dpiStageNow >= DpiStage.fragment;
     final proxyOnly = await LocalPrefs.instance
         .getBool(PrefKeys.proxyOnlyMode, fallback: false);
     final dnsProvider =
@@ -4156,6 +4175,21 @@ class TunnelService {
         _sessionAppBypassesTunnel = selfPackage != null;
       }
     }
+    // zapret (ступень 2+ автоматического обхода или «zapret: всегда»). На
+    // Android это локальный SOCKS (tpws): его соединения к серверам не должны
+    // попадать обратно в туннель — поэтому приложение исключается из VPN, как и
+    // с Xray. Не удалось исключить — zapret в этой сессии не используем.
+    var zapretSocksPort = await _prepareZapret(usable, dpiStageNow);
+    if (zapretSocksPort != null && !proxyOnly && splitTunnelMode != 'include') {
+      selfPackage ??= await _resolveSelfPackageName();
+      if (selfPackage == null) {
+        await ZapretRuntime.instance.stop();
+        zapretSocksPort = null;
+      } else {
+        excludedPackages = excludedPackagesFor(selfPackage);
+        _sessionAppBypassesTunnel = true;
+      }
+    }
     // Сколько заняла подготовка до первой попытки поднять ядро. Без этих
     // чисел «долго подключается» невозможно разобрать со стороны
     // пользователя: непонятно, ждём мы подписку, ответы ядра о его
@@ -4261,6 +4295,7 @@ class TunnelService {
               alternates: alts,
               adBlockRuleSetPath: adPath,
               xray: xrayPlan,
+              zapretSocksPort: zapretSocksPort,
             );
         var adPath = adBlockRuleSetPath;
         var config = build(alternates, adPath);
@@ -6747,6 +6782,9 @@ class TunnelService {
     bool monitoringOptionsSupported = false,
     // Серверы, которые идут через Xray, и их SOCKS-порты (см. _XrayPlan).
     _XrayPlan? xray,
+    // Локальный SOCKS zapret (tpws, Android): соединения к VLESS/VMess/Trojan-
+    // серверам идут через него — он режет и переставляет первые байты TLS.
+    int? zapretSocksPort,
   }) {
     final adBlockRuleSet = blockAds && adBlockRuleSetPath != null;
     // Сборка одного proxy-outbound вынесена в функцию, чтобы тот же код собрал
@@ -6832,6 +6870,7 @@ class TunnelService {
         // потому что снаружи видно только внешнее соединение.
         if (dpiBypass && tlsFragmentSupported)
           'tls_fragment': _tlsFragmentOptions,
+        if (zapretSocksPort != null) 'detour': 'zapret',
         // Mux (PrefKeys.muxEnabled) по умолчанию выключен — как и в Hiddify.
         // Мультиплексор sing-box (smux/yamux/h2mux) понимает только сервер на
         // sing-box; Xray за ним не следует, и обёрнутое соединение рвётся
@@ -7265,6 +7304,15 @@ class TunnelService {
         'idle_timeout': '3h',
       });
     }
+    if (zapretSocksPort != null) {
+      outbounds.add(<String, dynamic>{
+        'type': 'socks',
+        'tag': 'zapret',
+        'server': '127.0.0.1',
+        'server_port': zapretSocksPort,
+        'version': '5',
+      });
+    }
     outbounds.add({'type': 'direct', 'tag': 'direct'});
 
     final inbounds = <Map<String, dynamic>>[];
@@ -7491,6 +7539,7 @@ class TunnelService {
     List<String> alternateUris = const <String>[],
     String? adBlockRuleSetPath,
     bool monitoringOptionsSupported = false,
+    int? zapretSocksPort,
   }) {
     final profile = _ParsedVless.tryParseAny(vlessUri);
     if (profile == null) {
@@ -7524,6 +7573,7 @@ class TunnelService {
       alternates: alternates,
       adBlockRuleSetPath: adBlockRuleSetPath,
       monitoringOptionsSupported: monitoringOptionsSupported,
+      zapretSocksPort: zapretSocksPort,
     );
   }
 
@@ -8268,6 +8318,110 @@ class TunnelService {
     }
   }
 
+  /// Ступень обхода DPI для подключения: поднятая в этой сессии или
+  /// сработавшая за последние 12 часов; «zapret: всегда» — не ниже zapret,
+  /// «zapret: выкл» — не выше фрагментации.
+  Future<int> _resolveDpiStage() async {
+    final prefs = LocalPrefs.instance;
+    final auto = await prefs.getBool(PrefKeys.dpiAuto, fallback: true);
+    final mode = await prefs.getString(PrefKeys.zapretMode) ?? 'auto';
+    var stage = DpiStage.off;
+    if (auto) {
+      final remembered = await prefs.getInt(PrefKeys.dpiAutoStage);
+      final at = await prefs.getInt(PrefKeys.dpiAutoStageAt);
+      final fresh = DateTime.now().millisecondsSinceEpoch - at <
+          const Duration(hours: 12).inMilliseconds;
+      stage = math.max(_dpiStage, fresh ? remembered : DpiStage.off);
+      if (fresh && remembered > DpiStage.off && stage == remembered) {
+        _dpiStageSaved = true;
+      }
+    }
+    if (mode == 'always') stage = math.max(stage, DpiStage.zapret);
+    if (mode == 'off') stage = math.min(stage, DpiStage.fragment);
+    _dpiStage = stage;
+    dpiStage.value = stage;
+    return stage;
+  }
+
+  /// Запустить (или погасить) zapret под ступень сессии. Вернёт SOCKS-порт для
+  /// ядра (Android) или null.
+  Future<int?> _prepareZapret(List<_ParsedVless> profiles, int stage) async {
+    final z = ZapretRuntime.instance;
+    if (stage < DpiStage.zapret) {
+      await z.stop();
+      return null;
+    }
+    if (!await z.available()) {
+      unawaited(AppLogService.instance.log(
+          'zapret в этой сборке приложения не найден — обход DPI только '
+          'фрагментацией',
+          level: AppLogLevel.warning));
+      await z.stop();
+      return null;
+    }
+    try {
+      await z.start(profiles.map((p) => p.port),
+          strategy: stage >= DpiStage.zapretAlt ? 1 : 0);
+    } catch (e) {
+      unawaited(AppLogService.instance.log('zapret не запустился: $e',
+          level: AppLogLevel.warning));
+      await z.stop();
+      return null;
+    }
+    return z.socksPort;
+  }
+
+  /// Итог замера задержек для автоматического обхода DPI.
+  void _onDpiLatencyRun(bool anyAnswered) {
+    unawaited(() async {
+      if (anyAnswered) {
+        _dpiPolicy.reset();
+        if (_dpiStage > DpiStage.off && !_dpiStageSaved) {
+          _dpiStageSaved = true;
+          await LocalPrefs.instance.setInt(PrefKeys.dpiAutoStage, _dpiStage);
+          await LocalPrefs.instance.setInt(
+              PrefKeys.dpiAutoStageAt, DateTime.now().millisecondsSinceEpoch);
+          unawaited(AppLogService.instance.log(
+              'Обход DPI сработал: ${DpiStage.title(_dpiStage)} — следующие 12 '
+              'часов подключаюсь сразу с ним'));
+        }
+        return;
+      }
+      if (_dpiEscalating || _connectInProgress || _switchInProgress) return;
+      final prefs = LocalPrefs.instance;
+      if (!await prefs.getBool(PrefKeys.dpiAuto, fallback: true)) return;
+      final mode = await prefs.getString(PrefKeys.zapretMode) ?? 'auto';
+      final zapretOk =
+          mode != 'off' && await ZapretRuntime.instance.available();
+      final to = _dpiPolicy.onLatencyRun(
+          anyAnswered: false, current: _dpiStage, zapretAvailable: zapretOk);
+      final cs = _lastConnectionString;
+      if (to == null || cs == null || !isConnected) return;
+      _dpiEscalating = true;
+      _dpiStage = to;
+      dpiStage.value = to;
+      _dpiStageSaved = false;
+      unawaited(AppLogService.instance.log(
+          'Через туннель не отвечает ни одна локация — переподключаюсь с '
+          'обходом DPI: ${DpiStage.title(to)}',
+          level: AppLogLevel.warning));
+      try {
+        await connect(cs,
+            preferredHostName: _lastPreferredHostName, interactive: false);
+      } catch (e) {
+        unawaited(AppLogService.instance.log(
+            'Переподключение с обходом DPI не удалось: $e',
+            level: AppLogLevel.warning));
+      } finally {
+        _dpiEscalating = false;
+      }
+    }());
+  }
+
+  /// Для тестов: ступень обхода, на которой собирается следующее подключение.
+  @visibleForTesting
+  Future<int> debugResolveDpiStage() => _resolveDpiStage();
+
   Future<void> disconnect() async {
     // Сначала честно пробуем инициализироваться. Тихий выход по
     // `if (!_initialized) return;` означал бы, что кнопка "Отключить" не делает
@@ -8286,6 +8440,12 @@ class TunnelService {
     }
     _userInitiatedDisconnect = true;
     _sessionEstablished = false;
+    // Обход DPI этой сессии: ступень, поднятая автоматически, живёт до
+    // отключения (сработавшая уже запомнена на 12 часов), zapret гасим.
+    _dpiStage = DpiStage.off;
+    dpiStage.value = DpiStage.off;
+    _dpiPolicy.reset();
+    unawaited(ZapretRuntime.instance.stop());
     // Сессия кончилась — всё, что было запущено в её рамках и ещё не
     // проснулось, теперь относится к прошлому и трогать ядро не должно.
     _sessionGeneration++;

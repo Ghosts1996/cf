@@ -32,4 +32,8 @@ migrate_working_dir/
 
 # Ядро Xray кладёт в сборку CI (build-android.yml, «Bundle Xray core»).
 /android/app/src/main/jniLibs/*/libxray.so
+# zapret кладёт сборка (build-android.yml / build-windows.yml)
+/android/app/src/main/jniLibs/*/libtpws.so
+/android/app/src/main/assets/zapret/
+/windows/zapret/
 /android/app/src/main/assets/xray/

@@ -117,3 +117,13 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sing-box")
     COMPONENT Runtime
     PATTERN "*.txt" EXCLUDE)
 endif()
+
+# zapret (winws + WinDivert) — папка windows/zapret/ рядом с итоговым .exe:
+# services/zapret.dart ищет "<папка с exe>/zapret/winws.exe". Кладёт сборка
+# (build-windows.yml); без папки обход DPI работает только фрагментацией.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/zapret")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/zapret"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}"
+    COMPONENT Runtime
+    PATTERN ".gitkeep" EXCLUDE)
+endif()

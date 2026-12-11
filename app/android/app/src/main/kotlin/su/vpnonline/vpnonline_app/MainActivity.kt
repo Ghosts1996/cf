@@ -156,6 +156,9 @@ class MainActivity : FlutterActivity() {
                     // addDisallowedApplication с NameNotFoundException —
                     // VPN перестанет подниматься.
                     "getPackageName" -> result.success(packageName)
+                    // Каталог нативных библиотек — оттуда Android разрешает запускать
+                    // исполняемые файлы (zapret: libtpws.so, services/zapret.dart).
+                    "getNativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "isVpnActive" -> result.success(isVpnActive())
                     // Не усыпляет ли Android приложение в фоне (Doze).
                     "isIgnoringBatteryOptimizations" -> result.success(

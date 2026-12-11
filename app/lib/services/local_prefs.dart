@@ -137,6 +137,17 @@ class PrefKeys {
   static const dnsProtection = 'settings.dns_protection';
   static const blockAds = 'settings.block_ads';
   static const dpiBypass = 'settings.dpi_bypass';
+  // Автоматический обход DPI (services/zapret.dart): если через туннель не
+  // отвечает ни одна локация, приложение само переподключается с
+  // фрагментацией, затем с zapret. Включён по умолчанию.
+  static const dpiAuto = 'settings.dpi_auto';
+  // zapret: 'auto' — включается сам, когда без него не работает; 'always' —
+  // всегда; 'off' — никогда.
+  static const zapretMode = 'settings.zapret_mode';
+  // Сработавшая ступень обхода и когда она сработала (мс): следующее
+  // подключение в течение 12 часов сразу начинается с неё.
+  static const dpiAutoStage = 'vpn.dpi_auto_stage';
+  static const dpiAutoStageAt = 'vpn.dpi_auto_stage_at';
   // «Быстрый пинг»: включает в конфиге experimental.unified_delay — ядро
   // форка меряет задержку вторым запросом по уже поднятому соединению
   // (один круговой путь вместо рукопожатия плюс запрос). Число выходит
