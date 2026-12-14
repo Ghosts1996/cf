@@ -83,6 +83,17 @@ void main() {
       expect(z['server_port'], 16521);
     });
 
+    test('фрагментация быстрая: куски 50-100 байт, пауза 1-3 мс (не секунды на соединение)', () {
+      final config = jsonDecode(TunnelService.instance
+              .buildConfigFromUri(_vless, dpiBypass: true, tlsFragmentSupported: true))
+          as Map<String, dynamic>;
+      final proxy = (config['outbounds'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((o) => o['type'] == 'vless');
+      expect(proxy['tls_fragment'],
+          {'enabled': true, 'size': '50-100', 'sleep': '1-3', 'method': 'tlsHello'});
+    });
+
     test('без zapret конфиг прежний', () {
       final config =
           jsonDecode(TunnelService.instance.buildConfigFromUri(_vless)) as Map<String, dynamic>;
